@@ -1,0 +1,4 @@
+# Dark theme so text, charts and tables stay readable over the background image.
+[theme]
+base = "dark"
+primaryColor = "#76B900"
