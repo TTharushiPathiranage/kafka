@@ -1,26 +1,50 @@
-# Chester Bennington live posts: an end-to-end Kafka pipeline
+# NVIDIA live posts: an end-to-end Kafka pipeline
 
-Streams real-time Bluesky posts and news articles about Chester Bennington through Apache Kafka, enriches them with sentiment, stores them, and shows them on a live dashboard. Everything is free: no API keys or accounts needed.
+Streams real-time Bluesky posts and news articles about NVIDIA through Apache Kafka, enriches them with sentiment, stores them, and shows them on a live dashboard. Everything is free: no API keys or accounts needed.
 
 ```
 Bluesky Jetstream ---> producer-bluesky --\
   (every new post)                         \
-                                            >--> Kafka topic: chester_raw --> processor --> SQLite --> dashboard
-GDELT / Google News --> producer-news -----/                                   |                 (Streamlit)
-  (every 15 min)                                                               +--> Kafka topic: chester_enriched
+                                            >--> Kafka topic: nvidia_raw --> processor --> SQLite --> dashboard
+GDELT / Google News --> producer-news -----/                                  |                 (Streamlit)
+  (every 15 min)                                                              +--> Kafka topic: nvidia_enriched
 ```
 
 | Component | What it does |
 |---|---|
-| `app/producer_bluesky.py` | Reads the Bluesky firehose (Jetstream websocket), keeps posts that mention Chester Bennington, sends them to `chester_raw`. Sends a heartbeat to `stream_stats` every 30s. Saves its position, so a restart resumes without missing posts. |
+| `app/producer_bluesky.py` | Reads the Bluesky firehose (Jetstream websocket), keeps posts that mention NVIDIA, sends them to `nvidia_raw`. Sends a heartbeat to `stream_stats` every 30s. Saves its position, so a restart resumes without missing posts. |
 | `app/producer_news.py` | Polls GDELT news every 15 min, falls back to Google News RSS when GDELT is rate limited. Backfills the last 7 days on first run. |
-| `app/processor.py` | Consumer group `chester-processor`. Normalizes timestamps, scores sentiment (VADER), tags matched terms, drops duplicates, writes to SQLite and republishes to `chester_enriched`. Commits Kafka offsets only after the database write (at-least-once delivery). |
-| `app/dashboard.py` | Streamlit page that refreshes every 5 seconds: post counts, posts over time by source, sentiment, top publishers and a live feed with links. |
+| `app/processor.py` | Consumer group `nvidia-processor`. Normalizes timestamps, scores sentiment (VADER), tags matched terms, drops duplicates, writes to SQLite and republishes to `nvidia_enriched`. Commits Kafka offsets only after the database write (at-least-once delivery). |
+| `app/dashboard.py` | Streamlit page with the NVIDIA background image that refreshes every 5 seconds: post counts, posts over time by source, sentiment, top publishers and a live feed with links. |
 | Kafka UI | Browse topics, partitions, messages and consumer lag. |
+
+## Set up the NVIDIA configuration
+
+The code's built-in defaults still track Chester Bennington (the original topic). NVIDIA tracking comes from a `.env` file in the repo root, which every service reads. `.env` is not committed, so create it before the first run:
+
+```bash
+cp .env.example .env
+```
+
+Then set these values in `.env`:
+
+```bash
+TRACK_TERMS=nvidia,nvda,geforce,jensen huang
+CONTEXT_PAIRS=
+NEWS_QUERY=nvidia
+TOPIC_LABEL=Nvidia
+DASHBOARD_BACKGROUND=app/assets/nvidia_bg.jpg
+
+RAW_TOPIC=nvidia_raw
+ENRICHED_TOPIC=nvidia_enriched
+CONSUMER_GROUP=nvidia-processor
+```
+
+Keep `CONTEXT_PAIRS=` in the file even though it is empty. If the line is missing, the Chester Bennington pairs from `app/config.py` come back.
 
 ## Run it (Docker, recommended)
 
-Needs Docker Desktop running.
+Needs Docker Desktop running and the `.env` file above.
 
 ```bash
 docker compose up -d --build
@@ -41,19 +65,23 @@ Stop everything with `docker compose down`. Your data is kept in Docker volumes.
 
 ## What to expect
 
-Chester Bennington is a specific topic, so Bluesky matches arrive in bursts rather than every second. Expect more around anniversaries (March 20, his birthday; July 20) and Linkin Park news. The "Bluesky posts scanned" tile shows the stream is live even when nothing matches: it counts every Bluesky post checked.
+NVIDIA is a busy topic, so Bluesky matches arrive steadily through the day. Expect big spikes around quarterly earnings, GTC keynotes, GeForce launches and major AI chip news. The "Bluesky posts scanned" tile counts every Bluesky post checked, so it shows the stream is live even in quiet moments.
 
 News articles are backfilled on the first run, so the dashboard has data within a minute. Pick "Last 7 days" in the time window to see them.
 
 ## Change what is tracked
 
-Copy `.env.example` to `.env` and edit, then `docker compose up -d` to apply.
+Edit `.env`, then run `docker compose up -d` to apply.
 
-* `TRACK_TERMS`: a post matches if it contains any of these phrases (any case, `#hashtag` form included).
-* `CONTEXT_PAIRS`: a post also matches if it contains both words of a pair, for example `chester+linkin park`. This catches posts that say "Chester" without the surname, while ignoring Chester the city.
+* `TRACK_TERMS`: a post matches if it contains any of these phrases (any case, `#hashtag` form included). The default NVIDIA list catches the company name, its ticker (`nvda`), the GeForce brand and its CEO.
+* `CONTEXT_PAIRS`: a post also matches if it contains both words of a pair, for example `blackwell+gpu`. Empty by default for NVIDIA.
 * `NEWS_QUERY`: the news search.
+* `TOPIC_LABEL`: the name shown in the dashboard title.
+* `DASHBOARD_BACKGROUND`: the dashboard background image. Leave it empty for none.
 
-For example, to follow all of Linkin Park: `TRACK_TERMS=linkin park,linkinpark,chester bennington`.
+For example, to also follow NVIDIA's chip families: `TRACK_TERMS=nvidia,nvda,geforce,jensen huang,blackwell,cuda`.
+
+If you change `RAW_TOPIC`, `ENRICHED_TOPIC` or `CONSUMER_GROUP`, the pipeline starts on fresh Kafka topics. Old messages stay in the old topics.
 
 ## Run without Docker for the apps
 
@@ -70,7 +98,7 @@ python -m app.processor
 streamlit run app/dashboard.py
 ```
 
-They connect to `localhost:9092` and store data in `./data/`.
+Outside Docker, the apps do not read `.env` on their own. Load it into each terminal first (macOS/Linux: `set -a; source .env; set +a`), or they fall back to the Chester Bennington defaults. They connect to `localhost:9092` and store data in `./data/`.
 
 ## Tests
 
@@ -78,12 +106,12 @@ They connect to `localhost:9092` and store data in `./data/`.
 pytest -q
 ```
 
-Tests cover the matching rules, the Bluesky event parsing, timestamp formats from all three sources and sentiment scoring. They do not need Kafka or the internet.
+Tests cover the matching rules, the Bluesky event parsing, timestamp formats from all three sources and sentiment scoring. They do not need Kafka or the internet. The matcher tests still use Chester Bennington examples, because they test the matching logic rather than the NVIDIA configuration.
 
 ## Notebook
 
-`kafka_streaming.ipynb` is the original single-file prototype (works in Google Colab). It now tracks Chester Bennington too and writes to the same `chester_raw` topic, so with Kafka reachable its output also flows through the processor and onto the dashboard.
+`kafka_streaming.ipynb` is the original single-file prototype (works in Google Colab). It still tracks Chester Bennington and writes to the `chester_raw` topic, so its output does not reach the NVIDIA dashboard unless you change it to use NVIDIA terms and `nvidia_raw`.
 
 ## Data notes
 
-Only public posts are collected. Each record keeps the post text, link and the author's Bluesky DID (an account ID, not a name). Data stays on your machine.
+Only public posts are collected. Each record keeps the post text, link and the author's Bluesky DID (an account ID, not a name). Data stays on your machine, in `data/chester.db` (the file name comes from the original project and is not changed by `.env`).
